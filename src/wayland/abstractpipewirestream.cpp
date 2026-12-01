@@ -67,15 +67,13 @@ static int anonymous_shm_open(void) {
 
 static void handleStreamDestroy(void *data) {
     Q_UNUSED(data);
-    qCDebug(SCREENCAST()) << "handleStreamDestroy";
+    qCDebug(SCREENCAST) << "handleStreamDestroy";
 }
 
 static void handleStreamStateChanged(void *data,
                                      enum pw_stream_state old,
                                      enum pw_stream_state state,
                                      const char *error) {
-    qCDebug(SCREENCAST, "pipewire: stream state changed to \"%s\"",
-            pw_stream_state_as_string(state));
     AbstractPipeWireStream *stream = static_cast<AbstractPipeWireStream *>(data);
     stream->onStreamStateChanged(old, state, error);
 }
@@ -263,6 +261,14 @@ AbstractPipeWireStream::~AbstractPipeWireStream()
 
 void AbstractPipeWireStream::onStreamStateChanged(pw_stream_state old, pw_stream_state state, const char *error)
 {
+    qCDebug(SCREENCAST) << "pipewire: stream state changed"
+                       << "node" << m_nodeId
+                       << pw_stream_state_as_string(old) << "->" << pw_stream_state_as_string(state)
+                       << "buffers" << m_buffers.size()
+                       << "buffer dequeued" << (m_currentFrame.pwBuffer != nullptr)
+                       << "capture pending" << (m_frame != nullptr)
+                       << "timer active" << m_timer->isActive();
+
     switch (state) {
     case PW_STREAM_STATE_ERROR:
         qCCritical(SCREENCAST) << "stream error: " << error;
@@ -274,13 +280,17 @@ void AbstractPipeWireStream::onStreamStateChanged(pw_stream_state old, pw_stream
         if (m_nodeId == SPA_ID_INVALID && m_stream) {
             m_nodeId = pw_stream_get_node_id(m_stream);
             Q_EMIT ready(m_nodeId);
-            qCDebug(SCREENCAST()) << "create node id" << nodeId();
+            qCDebug(SCREENCAST) << "create node id" << nodeId();
         }
-        if (old == PW_STREAM_STATE_STREAMING){
-            enqueueBuffer();
-        }
-
         m_isStreaming = false;
+        if (old == PW_STREAM_STATE_STREAMING) {
+            m_timer->stop();
+            destroyImageCaptureFrame();
+            m_frameState = XDPW_FRAME_STATE_NONE;
+            if (m_currentFrame.pwBuffer) {
+                enqueueBuffer();
+            }
+        }
         break;
     case PW_STREAM_STATE_CONNECTING:
         break;
@@ -297,6 +307,11 @@ void AbstractPipeWireStream::onStreamParamChanged(uint32_t id, const spa_pod *pa
     struct wl_array params;
     uint32_t blocks;
     uint32_t data_type;
+
+    if (id == SPA_PARAM_Format) {
+        qCDebug(SCREENCAST) << "pipewire: stream format" << (param ? "set" : "cleared")
+                           << "node" << m_nodeId << "buffers" << m_buffers.size();
+    }
 
     if (!param || id != SPA_PARAM_Format) {
         return;
@@ -333,7 +348,7 @@ void AbstractPipeWireStream::onStreamParamChanged(uint32_t id, const spa_pod *pa
                 goto fixate_format;
             }
 
-            qCInfo(SCREENCAST, "pipewire: unable to allocate a dmabuf with modifiers. Falling back to the old api");
+            qCDebug(SCREENCAST, "pipewire: unable to allocate a dmabuf with modifiers. Falling back to the old api");
             for (uint32_t i = 0; i < n_modifiers; i++) {
                 switch (modifiers[i]) {
                 case DRM_FORMAT_MOD_INVALID:
@@ -438,14 +453,18 @@ void AbstractPipeWireStream::onStreamRemoveBuffer(pw_buffer *buffer)
     PipeWireSourceBuffer *pipeWireSourceBuffer =
             static_cast<PipeWireSourceBuffer *>(buffer->user_data);
 
+    if (m_currentFrame.pwBuffer == buffer) {
+        // Cancel capture before releasing the buffer it is using.
+        m_timer->stop();
+        destroyImageCaptureFrame();
+        m_frameState = XDPW_FRAME_STATE_NONE;
+        m_currentFrame.pwBuffer = nullptr;
+        m_currentFrame.pipeWireSourceBuffer = nullptr;
+    }
+
     if (pipeWireSourceBuffer) {
         m_buffers.removeOne(pipeWireSourceBuffer);
         destroyPipeWireSourceBuffer(pipeWireSourceBuffer);
-    }
-
-    if (m_currentFrame.pwBuffer == buffer) {
-        m_currentFrame.pwBuffer = nullptr;
-        m_currentFrame.pipeWireSourceBuffer = nullptr;
     }
 
     for (uint32_t plane = 0; plane < buffer->buffer->n_datas; plane++) {
@@ -453,6 +472,9 @@ void AbstractPipeWireStream::onStreamRemoveBuffer(pw_buffer *buffer)
     }
 
     buffer->user_data = nullptr;
+    qCDebug(SCREENCAST) << "pipewire: buffer removed"
+                       << "node" << m_nodeId << "buffers" << m_buffers.size()
+                       << "capture pending" << (m_frame != nullptr);
 }
 
 void AbstractPipeWireStream::onStreamAddBuffer(pw_buffer *buffer)
@@ -487,6 +509,8 @@ void AbstractPipeWireStream::onStreamAddBuffer(pw_buffer *buffer)
     }
 
     m_buffers.append(pipeWireSourceBuffer);
+    qCDebug(SCREENCAST) << "pipewire: buffer added"
+                       << "node" << m_nodeId << "buffers" << m_buffers.size();
     buffer->user_data = pipeWireSourceBuffer;
 
     assert(pipeWireSourceBuffer->planeCount >= 0 &&
@@ -515,7 +539,10 @@ void AbstractPipeWireStream::onStreamProcess()
     }
 
     if (m_currentFrame.pwBuffer) {
-        qCDebug(SCREENCAST, "pipewire: buffer already exported");
+        qCDebug(SCREENCAST) << "pipewire: buffer already exported"
+                           << "node" << m_nodeId
+                           << "capture pending" << (m_frame != nullptr)
+                           << "timer active" << m_timer->isActive();
         return;
     }
 
@@ -580,7 +607,7 @@ void AbstractPipeWireStream::enqueueBuffer()
                                        rect.y(),
                                        rect.width(),
                                        rect.height());
-                qCDebug(SCREENCAST, "pipewire: damage %u %u,%u (%ux%u)", damage_counter,
+                qWarning("pipewire: damage %u %u,%u (%ux%u)", damage_counter,
                          d_region->position.x, d_region->position.y, d_region->size.width, d_region->size.height);
                 damage_counter++;
             }

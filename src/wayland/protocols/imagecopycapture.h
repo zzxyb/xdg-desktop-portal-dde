@@ -67,7 +67,7 @@ protected:
 
 class ImageCopyCaptureCursorSession
     : public QObject
-    , QtWayland::ext_image_copy_capture_cursor_session_v1
+    , public QtWayland::ext_image_copy_capture_cursor_session_v1
 {
     Q_OBJECT
 public:

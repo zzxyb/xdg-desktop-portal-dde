@@ -58,6 +58,7 @@ private Q_SLOTS:
 private:
     friend class PipeWireStream;
     friend class AbstractPipeWireStream;
+    friend class CaptureBuffer;
     friend class OutputPipeWireStream;
     friend class ToplevelPipeWireStream;
 

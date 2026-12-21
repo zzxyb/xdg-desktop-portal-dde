@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 
 #include "screencastcontext.h"
+
 #include "protocols/shmbuffer.h"
 #include "loggings.h"
 #include "pipewirecore.h"
@@ -122,7 +123,10 @@ gbm_device *ScreenCastContext::createGBMDeviceFromDRMDevice(drmDevice *device)
         return nullptr;
     }
 
-    return gbm_create_device(fd);
+    auto *gbm = gbm_create_device(fd);
+    if (!gbm)
+        close(fd);
+    return gbm;
 }
 
 bool ScreenCastContext::linuxDmaBufInterfaceActive() const
